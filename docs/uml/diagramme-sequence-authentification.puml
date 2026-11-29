@@ -1,0 +1,10 @@
+@startuml
+participant Frontend
+participant Gateway
+participant "User Service" as U
+Frontend -> Gateway: POST /api/auth/login
+Gateway -> U: Login
+U -> U: Vérifier BCrypt
+U --> Gateway: JWT
+Gateway --> Frontend: JWT + utilisateur
+@enduml

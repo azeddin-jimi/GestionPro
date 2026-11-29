@@ -1,0 +1,10 @@
+@startuml
+left to right direction
+actor Utilisateur
+Utilisateur --> (Gérer son profil)
+Utilisateur --> (Gérer les projets)
+Utilisateur --> (Gérer les tâches)
+Utilisateur --> (Consulter les rapports)
+actor "Chef de projet" as Chef
+Chef --> (Gérer les membres)
+@enduml

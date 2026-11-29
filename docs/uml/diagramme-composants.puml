@@ -1,0 +1,17 @@
+@startuml
+package Frontend
+package Gateway
+package "Discovery Eureka"
+package "User Service"
+package "Project Service"
+package "Task Service"
+package "Member Service"
+Frontend --> Gateway
+Gateway --> "User Service"
+Gateway --> "Project Service"
+Gateway --> "Task Service"
+Gateway --> "Member Service"
+"Project Service" --> "Discovery Eureka"
+"Task Service" --> "Discovery Eureka"
+"Member Service" --> "Discovery Eureka"
+@enduml

@@ -1,0 +1,33 @@
+@startuml
+node "Navigateur" as Browser
+node "Hôte Windows local" {
+ node "Frontend Vite\n:5173" as Frontend
+ node "Eureka\n:8761" as Eureka
+ node "API Gateway\n:8080" as Gateway
+ node "User Service\n:8081" as User
+ node "Project Service\n:8082" as Project
+ node "Task Service\n:8083" as Task
+ node "Member Service\n:8084" as Member
+ database "MySQL local\n:3306" {
+  database "gestionpro_users" as Users
+  database "gestionpro_projects" as Projects
+  database "gestionpro_tasks" as Tasks
+  database "gestionpro_members" as Members
+ }
+}
+Browser --> Frontend
+Frontend --> Gateway
+Gateway --> User
+Gateway --> Project
+Gateway --> Task
+Gateway --> Member
+User --> Eureka
+Project --> Eureka
+Task --> Eureka
+Member --> Eureka
+Gateway --> Eureka
+User --> Users
+Project --> Projects
+Task --> Tasks
+Member --> Members
+@enduml

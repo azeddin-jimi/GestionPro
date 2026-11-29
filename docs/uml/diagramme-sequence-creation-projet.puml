@@ -1,0 +1,11 @@
+@startuml
+participant Frontend
+participant Gateway
+participant "Project Service" as P
+participant "User Service" as U
+Frontend -> Gateway: POST /api/projects
+Gateway -> P: Créer projet
+P -> U: Valider propriétaire
+P --> Gateway: Projet créé
+Gateway --> Frontend: 201
+@enduml

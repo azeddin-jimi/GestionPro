@@ -1,0 +1,9 @@
+@startuml
+class Utilisateur {id;nom;prenom;email;password;role;actif}
+class Projet {id;nom;description;dateDebut;dateFin;statut;ownerId}
+class Tache {id;titre;priorite;statut;dateEcheance;progression;projectId;assignedUserId}
+class ProjetMembre {id;projectId;userId;roleProjet}
+Projet "1" o-- "*" Tache
+Utilisateur "*" -- "*" ProjetMembre
+Projet "*" -- "*" ProjetMembre
+@enduml

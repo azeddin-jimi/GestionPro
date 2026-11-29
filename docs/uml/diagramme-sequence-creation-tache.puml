@@ -1,0 +1,11 @@
+@startuml
+participant Frontend
+participant Gateway
+participant "Task Service" as T
+participant "Project Service" as P
+Frontend -> Gateway: POST /api/tasks
+Gateway -> T: Créer tâche
+T -> P: Valider projet
+T --> Gateway: Tâche créée
+Gateway --> Frontend: 201
+@enduml
