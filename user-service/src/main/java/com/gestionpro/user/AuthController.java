@@ -58,6 +58,11 @@ public class AuthController {
     return repo.findAll().stream().map(Dtos.UserResponse::from).toList();
   }
 
+  @GetMapping("/users/options")
+  public List<Dtos.UserOption> options() {
+    return repo.findAll().stream().map(Dtos.UserOption::from).toList();
+  }
+
   @GetMapping("/users/{id}")
   public Dtos.UserResponse get(@PathVariable("id") Long id, Authentication authentication) {
     User requester = currentUser(authentication);

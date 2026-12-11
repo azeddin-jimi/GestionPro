@@ -1,6 +1,6 @@
 # Runtime Validation Report
 
-**Generated:** 2026-11-29T20:30:20Z  
+**Generated:** 2026-11-30T15:10:41Z
 **Target:** `C:\Users\JIMI AZEDDINE\Gestion des tâches et des projets`
 
 ## Summary
@@ -13,8 +13,8 @@
 | Service startup / Eureka | PASS | All expected ports listen; Eureka has UP instances for Gateway and all four business services. User, Task and Member were restarted from the rebuilt JARs. |
 | Database access | PASS | Hikari connected for restarted User, Task and Member services. Authenticated `GET /api/projects` also returned JSON from Project Service after the fix. |
 | Authenticated REST smoke checks | PASS with expected authorization/lookup outcomes | Post-fix project/task/member/user GET routes return JSON; details below. |
-| Frontend route walkthrough | PASS (interactive) | Dashboard, Projects, Tasks, Calendar, Team, Reports and Settings rendered without an unhandled UI alert. Team's global user-list request returns the expected 403 for the signed-in `MEMBRE` role and is handled. |
-| Frontend production build | PASS (previous run) | `npm run build` exited 0 with Node.js 26.13.1. No frontend files changed in this task. Vite reported a non-fatal 697.39 kB bundle warning. |
+| Frontend route walkthrough | PASS (interactive) | Dashboard, Projects, Tasks, Calendar, Team, Reports and Settings rendered without an unhandled UI alert. After the Team-page fix, `/team` rendered for the signed-in `MEMBRE` without the global-user-list error. |
+| Frontend production build | PASS (current run) | `npm run build` exited 0 (TypeScript + Vite). Vite reported a non-fatal 697.79 kB bundle warning. |
 | Postman | UNCHANGED | No collection changes were needed. |
 
 ## Diagnosis and Changes
@@ -35,6 +35,9 @@ Corrections made:
 - Enabled compiler parameter metadata for all modules in the root Maven compiler configuration.
 - Added explicit names to request/path binding annotations in Task, Member and User controllers.
 - Declared the Discovery Server main class explicitly so the full reactor can be repackaged.
+- Updated the Team page so only `ADMIN` and `CHEF_PROJET` roles request the global `/api/users` list.
+- Kept member management available to the selected project's owner; when the owner cannot browse the global user list, the existing manual user-ID entry is explained instead of displaying the unrelated 403 as a load failure.
+- Made non-owner, non-manager Team views read-only and hid member-management actions, consistent with backend authorization.
 
 ## Runtime Evidence
 
@@ -56,7 +59,7 @@ Authenticated API calls after restart:
 | `GET /api/tasks/project/1/statistics` | 404 for the tested project ID; no parameter-binding 500 |
 | `GET /api/users` | 403 for the signed-in `MEMBRE` role, as required by the existing authorization policy |
 
-The browser route walkthrough visited `/`, `/projects`, `/tasks`, `/calendar`, `/team`, `/reports` and `/settings`. No unhandled page error was observed after restart. The Team flow's attempt to list all users returns 403 for a `MEMBRE`; the frontend handles that response.
+The browser route walkthrough visited `/`, `/projects`, `/tasks`, `/calendar`, `/team`, `/reports` and `/settings`. After the Team-page change, `/team` was reloaded while signed in as `MEMBRE`; the project selector and Team table rendered, and the previous “Impossible de charger la liste des utilisateurs” message was absent. The selected project is owned by this user, so the existing owner permission keeps the manual-ID add form and removal actions visible. The table contained no member rows in this check. The frontend now skips the global `/api/users` request for this role; the backend's `GET /api/users` 403 restriction remains unchanged.
 
 Eureka currently reports two UP USER-SERVICE registrations on port 8081. Both advertise the same IP/port, but one has an older renewal timestamp; this appears to be a stale/duplicate registry entry and should be checked. It did not prevent the tested API calls from succeeding.
 
@@ -71,7 +74,7 @@ environment:
   browser-tier: PRIMARY(integrated browser) — seven SPA routes visited
 startup: PASS — rebuilt User, Task and Member JARs started and registered; existing Discovery, Project, Gateway and frontend listeners remained up
 integration: PARTIAL — Maven exit_code: 0; passed: 3, failed: 0, skipped: 0 unit tests; HTTP cross-service checks passed, but no dedicated integration-test suite exists
-e2e: PARTIAL — browser tool completed successfully; seven pages rendered; no persistent automated Playwright spec or CLI exit code
+e2e: PARTIAL — browser tool completed successfully; seven pages rendered and `/team` was reloaded after the role-aware fix; no persistent automated Playwright spec or CLI exit code
 overall: NEEDS_SIGNOFF — reported binding failures are fixed and targeted API/UI checks pass; investigate duplicate User Service registration and add a persistent automated E2E suite for complete sign-off
 ```
 

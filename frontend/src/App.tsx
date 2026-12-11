@@ -1,7 +1,7 @@
 import React, { createContext, FormEvent, useContext, useEffect, useState } from 'react'
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import {
-  AlertTriangle, BarChart3, Bell, Briefcase, CalendarDays, CheckCircle2, Clock3,
+  BarChart3, Bell, Briefcase, CalendarDays, CheckCircle2, Clock3,
   FolderKanban, LayoutDashboard, ListTodo, LogOut, Plus, Search, Settings as SettingsIcon,
   Trash2, Users, X,
 } from 'lucide-react'
@@ -36,20 +36,26 @@ type Task = {
   assignedUserId: number | null
 }
 type User = { id: number; nom: string; prenom: string; email: string; telephone: string; role: string; actif: boolean }
+type UserOption = Pick<User, 'id' | 'nom' | 'prenom'> & Partial<Pick<User, 'email' | 'actif'>>
 type ProjectMember = { id: number; projectId: number; userId: number; roleProjet: string; dateAjout: string }
 type SearchContextValue = { query: string; setQuery: (query: string) => void }
 
 const SearchContext = createContext<SearchContextValue | null>(null)
 const nav = [
   ['Tableau de bord', '/', 'dashboard'], ['Mes projets', '/projects', 'projects'],
-  ['Toutes les tâches', '/tasks', 'tasks'], ['Calendrier', '/calendar', 'calendar'],
-  ['Équipe', '/team', 'team'], ['Rapports', '/reports', 'reports'],
-  ['Paramètres', '/settings', 'settings'],
+  ['Toutes les tâches', '/tasks', 'tasks'], ['Board', '/board', 'board'],
+  ['Calendrier', '/calendar', 'calendar'], ['Équipe', '/team', 'team'],
+  ['Rapports', '/reports', 'reports'], ['Paramètres', '/settings', 'settings'],
 ] as const
-const icons = [LayoutDashboard, FolderKanban, ListTodo, CalendarDays, Users, BarChart3, SettingsIcon]
+const icons = [LayoutDashboard, FolderKanban, ListTodo, LayoutDashboard, CalendarDays, Users, BarChart3, SettingsIcon]
 const taskColumns = [
   ['TODO', 'À faire'], ['IN_PROGRESS', 'En cours'], ['IN_REVIEW', 'En révision'],
   ['DONE', 'Terminée'], ['BLOCKED', 'Bloquée'],
+] as const
+const boardColumns = [
+  ['TODO', 'À faire', 'todo'], ['IN_PROGRESS', 'En cours', 'in-progress'],
+  ['IN_REVIEW', 'En révision', 'in-review'], ['DONE', 'Terminé', 'done'],
+  ['BLOCKED', 'Bloquée', 'blocked'],
 ] as const
 const legacyStatuses: Record<string, string> = {
   A_FAIRE: 'TODO', EN_COURS: 'IN_PROGRESS', EN_REVISION: 'IN_REVIEW',
@@ -103,7 +109,8 @@ function Shell({ children }: { children: React.ReactNode }) {
           <div className="brand"><span className="brand-mark">G</span><strong>GestionPro</strong></div>
           <nav>{nav.map(([label, path, key], index) => {
             const Icon = icons[index]
-            return <Link key={key} className={currentPath === path ? 'active' : ''} to={path}><Icon size={19} />{label}</Link>
+            return <Link key={key} title={label} aria-current={currentPath === path ? 'page' : undefined}
+              className={currentPath === path ? 'active' : ''} to={path}><Icon size={19} />{label}</Link>
           })}</nav>
           <button className="logout" onClick={() => {
             localStorage.removeItem('gestionpro_token')
@@ -113,7 +120,7 @@ function Shell({ children }: { children: React.ReactNode }) {
         </aside>
         <main>
           <header className="topbar">
-            <div><strong>{nav.find(item => item[1] === currentPath)?.[0] || 'GestionPro'}</strong></div>
+            <div><strong key={currentPath}>{nav.find(item => item[1] === currentPath)?.[0] || 'GestionPro'}</strong></div>
             <div className="top-actions">
               <label className="search" aria-label="Rechercher dans la page">
                 <Search size={17} />
@@ -195,62 +202,146 @@ function Protected({ children }: { children: React.ReactNode }) {
 function Dashboard() {
   const [projects, setProjects] = useState<Project[]>([])
   const [tasks, setTasks] = useState<Task[]>([])
+  const [users, setUsers] = useState<UserOption[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const { query } = useGlobalSearch()
 
   useEffect(() => {
-    Promise.all([api.get('/api/projects'), api.get('/api/tasks')])
-      .then(([projectResponse, taskResponse]) => {
+    Promise.all([
+      api.get<Project[]>('/api/projects'),
+      api.get<Task[]>('/api/tasks'),
+      api.get<UserOption[]>('/api/users/options'),
+    ])
+      .then(([projectResponse, taskResponse, userResponse]) => {
         setProjects(projectResponse.data)
         setTasks(taskResponse.data)
+        setUsers(userResponse.data)
       })
       .catch(requestError => setError(apiError(requestError, 'Impossible de charger le tableau de bord.')))
       .finally(() => setLoading(false))
   }, [])
 
   const visibleProjects = projects.filter(project => project.nom.toLowerCase().includes(query.toLowerCase()))
+  const visibleTasks = tasks.filter(task =>
+    `${task.titre} ${task.description || ''}`.toLowerCase().includes(query.toLowerCase()))
   const complete = tasks.filter(task => taskStatus(task) === 'DONE').length
-  const overdue = tasks.filter(task => task.dateEcheance && new Date(task.dateEcheance) < new Date() && taskStatus(task) !== 'DONE').length
-  const statusData = taskColumns.map(([value, label]) => ({
-    name: label,
-    value: tasks.filter(task => taskStatus(task) === value).length,
-  }))
+  const overdue = tasks.filter(task => task.dateEcheance
+    && new Date(`${task.dateEcheance}T00:00:00`) < new Date(new Date().setHours(0, 0, 0, 0))
+    && taskStatus(task) !== 'DONE').length
+  const currentMonth = new Date()
+  const taskHistory = Array.from({ length: 6 }, (_, index) => {
+    const month = new Date(currentMonth.getFullYear(), currentMonth.getMonth() - 5 + index, 1)
+    const tasksInMonth = tasks.filter(task => {
+      const sourceDate = task.dateDebut || task.dateEcheance
+      if (!sourceDate) return false
+      const taskDate = new Date(`${sourceDate}T00:00:00`)
+      return taskDate.getFullYear() === month.getFullYear() && taskDate.getMonth() === month.getMonth()
+    }).length
+    return {
+      name: new Intl.DateTimeFormat('fr-FR', { month: 'short' }).format(month).replace('.', ''),
+      tasks: tasksInMonth,
+    }
+  })
+  const upcomingTasks = visibleTasks.filter(task => task.dateEcheance && taskStatus(task) !== 'DONE')
+    .sort((left, right) => left.dateEcheance.localeCompare(right.dateEcheance))
+    .slice(0, 4)
+  const projectSummary = [
+    { label: 'Terminés', value: projects.filter(project => project.statut === 'TERMINE').length, color: 'green' },
+    { label: 'En cours', value: projects.filter(project => project.statut === 'EN_COURS').length, color: 'cyan' },
+    { label: 'À démarrer', value: projects.filter(project => project.statut === 'PLANIFIE').length, color: 'violet' },
+    { label: 'En pause', value: projects.filter(project => project.statut === 'EN_PAUSE').length, color: 'orange' },
+    { label: 'Annulés', value: projects.filter(project => project.statut === 'ANNULE').length, color: 'red' },
+  ]
+  const completedPercentage = tasks.length ? Math.round((complete / tasks.length) * 100) : 0
 
   if (loading) return <div className="loading">Chargement du tableau de bord…</div>
   return <>
-    <div className="page-heading"><div><h1>Tableau de bord</h1><p>Voici un aperçu de vos projets et activités.</p></div><Link className="primary" to="/projects"><Plus size={17} />Nouveau projet</Link></div>
+    <div className="page-heading">
+      <div><h1>Tableau de bord</h1><p>Gardez vos projets, votre équipe et vos échéances sous contrôle.</p></div>
+      <Link className="primary" to="/projects"><Plus size={17} />Ajouter un projet</Link>
+    </div>
     {error && <div className="error" role="alert">{error}</div>}
-    <div className="stats-grid">
+    <div className="stats-grid dashboard-stats">
       {[
-        { label: 'Projets totaux', value: projects.length, Icon: Briefcase, color: 'blue' },
-        { label: 'Projets en cours', value: projects.filter(project => project.statut === 'EN_COURS').length, Icon: FolderKanban, color: 'navy' },
-        { label: 'Tâches terminées', value: complete, Icon: CheckCircle2, color: 'green' },
-        { label: 'Tâches en retard', value: overdue, Icon: AlertTriangle, color: 'red' },
-      ].map(({ label, value, Icon, color }) => <div className="stat-card" key={label}>
-        <div className={`stat-icon ${color}`}><Icon size={22} /></div><div><span>{label}</span><strong>{value}</strong></div>
+        { label: 'Projets totaux', value: projects.length, Icon: Briefcase, color: 'violet', note: 'Dans votre espace' },
+        { label: 'Projets terminés', value: projects.filter(project => project.statut === 'TERMINE').length, Icon: CheckCircle2, color: 'green', note: 'Livrés avec succès' },
+        { label: 'Projets en cours', value: projects.filter(project => project.statut === 'EN_COURS').length, Icon: FolderKanban, color: 'cyan', note: 'Actuellement actifs' },
+        { label: 'Projets à démarrer', value: projects.filter(project => project.statut === 'PLANIFIE').length, Icon: Clock3, color: 'orange', note: 'Planifiés' },
+      ].map(({ label, value, Icon, color, note }, index) => <div className={`stat-card dashboard-stat ${index === 0 ? 'featured' : ''}`} key={label}
+        style={{ animationDelay: `${index * 45}ms` }}>
+        <div className={`stat-icon ${color}`}><Icon size={21} /></div>
+        <div className="dashboard-stat-copy"><span>{label}</span><strong>{value}</strong><small>{note}</small></div>
       </div>)}
     </div>
-    <div className="charts-grid">
-      <section className="panel"><div className="panel-title"><h2>Progression des projets</h2></div>
-        <div className="chart"><ResponsiveContainer><BarChart data={visibleProjects.slice(0, 8)}><XAxis dataKey="nom" /><YAxis /><Tooltip /><Bar dataKey="progress" fill="#2563eb" radius={[4, 4, 0, 0]} /></BarChart></ResponsiveContainer></div>
+    <div className="dashboard-grid">
+      <section className="panel dashboard-panel history-panel">
+        <div className="panel-title"><div><h2>Historique de l’activité</h2><small>Tâches planifiées sur les six derniers mois</small></div></div>
+        <div className="chart"><ResponsiveContainer><BarChart data={taskHistory}>
+          <XAxis dataKey="name" /><YAxis allowDecimals={false} /><Tooltip />
+          <Bar dataKey="tasks" name="Tâches" fill="#329EF4" radius={[6, 6, 0, 0]} />
+        </BarChart></ResponsiveContainer></div>
       </section>
-      <section className="panel"><div className="panel-title"><h2>Tâches par statut</h2></div>
-        <div className="chart"><ResponsiveContainer><PieChart><Pie data={statusData} dataKey="value" nameKey="name" outerRadius={90}>
-          {statusData.map((_, index) => <Cell key={index} fill={['#94a3b8', '#2563eb', '#f59e0b', '#22c55e', '#ef4444'][index]} />)}
-        </Pie><Tooltip /></PieChart></ResponsiveContainer></div>
+      <section className="panel dashboard-panel project-status-panel">
+        <div className="panel-title"><div><h2>Statut des projets</h2><small>Répartition de votre portefeuille</small></div></div>
+        <div className="chart"><ResponsiveContainer><PieChart>
+          <Pie data={projectSummary} dataKey="value" nameKey="label" innerRadius={48} outerRadius={78} paddingAngle={4}>
+            {projectSummary.map((item, index) => <Cell key={item.label} fill={['#10B981', '#329EF4', '#6911D8', '#F58220', '#E53935'][index]} />)}
+          </Pie><Tooltip />
+        </PieChart></ResponsiveContainer></div>
+        <div className="status-legend">{projectSummary.map(item => <div key={item.label}>
+          <span className={`status-dot ${item.color}`} />{item.label}<strong>{item.value}</strong>
+        </div>)}</div>
+      </section>
+      <section className="panel dashboard-panel collaboration-panel">
+        <div className="panel-title"><div><h2>Collaboration d’équipe</h2><small>Les membres de votre espace</small></div><Link to="/team">Voir l’équipe</Link></div>
+        <div className="collaboration-list">
+          {users.slice(0, 5).map((member, index) => <div className="collaboration-member" key={member.id}
+            style={{ animationDelay: `${index * 45}ms` }}>
+            <span className="avatar small">{member.prenom[0]}{member.nom[0]}<i className={`member-status ${member.actif ? 'online' : ''}`} /></span>
+            <div className="collaboration-identity"><strong>{member.prenom} {member.nom}</strong><small>{member.actif ? 'Membre actif' : 'Compte inactif'}</small></div>
+            <span className={`member-state ${member.actif ? 'active' : ''}`}>{member.actif ? 'Actif' : 'Inactif'}</span>
+          </div>)}
+          {!users.length && <div className="empty">Aucun membre à afficher.</div>}
+        </div>
+      </section>
+      <section className="panel dashboard-panel analytics-panel">
+        <div className="panel-title"><div><h2>Analyse des projets</h2><small>Progression de vos projets récents</small></div><Link to="/projects">Voir tout</Link></div>
+        <div className="project-analytics-list">
+          {visibleProjects.slice(0, 5).map((project, index) => <div className="project-analytics-row" key={project.id}
+            style={{ animationDelay: `${index * 45}ms` }}>
+            <div className="project-analytics-name"><strong>{project.nom}</strong><small>{project.statut.replace(/_/g, ' ')}</small></div>
+            <div className="project-analytics-progress"><span>{project.progress || 0}%</span><div className="progress"><span style={{ width: `${project.progress || 0}%` }} /></div></div>
+          </div>)}
+          {!visibleProjects.length && <div className="empty">Aucun projet correspondant.</div>}
+        </div>
+      </section>
+      <section className="panel dashboard-panel summary-panel">
+        <div className="panel-title"><div><h2>Résumé des tâches</h2><small>Vue rapide de l’avancement</small></div></div>
+        <div className="summary-completion"><strong>{completedPercentage}%</strong><span>terminées</span></div>
+        <div className="progress summary-progress"><span style={{ width: `${completedPercentage}%` }} /></div>
+        <div className="summary-stats">
+          <div><span>Total</span><strong>{tasks.length}</strong></div>
+          <div><span>Terminées</span><strong>{complete}</strong></div>
+          <div><span>En retard</span><strong className={overdue ? 'warning-text' : ''}>{overdue}</strong></div>
+        </div>
+      </section>
+      <section className="panel dashboard-panel reminders-panel">
+        <div className="panel-title"><div><h2>Prochaines échéances</h2><small>Restez à jour sur vos tâches</small></div><Link to="/calendar">Calendrier</Link></div>
+        <div className="reminder-list">
+          {upcomingTasks.map((task, index) => {
+            const due = new Date(`${task.dateEcheance}T00:00:00`)
+            const daysAway = Math.ceil((due.getTime() - new Date().setHours(0, 0, 0, 0)) / 86400000)
+            return <div className="reminder-row" key={task.id} style={{ animationDelay: `${index * 45}ms` }}>
+              <span className={`reminder-marker ${daysAway < 0 ? 'late' : daysAway <= 3 ? 'soon' : ''}`} />
+              <div><strong>{task.titre}</strong><small>{projects.find(project => project.id === task.projectId)?.nom || 'Projet'}</small></div>
+              <time className={daysAway < 0 ? 'late' : daysAway <= 3 ? 'soon' : ''}>{due.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })}</time>
+            </div>
+          })}
+          {!upcomingTasks.length && <div className="empty">Aucune échéance à venir.</div>}
+        </div>
       </section>
     </div>
-    <section className="panel"><div className="panel-title"><h2>Projets récents</h2><Link to="/projects">Voir tout</Link></div>
-      {visibleProjects.length ? <table><thead><tr><th>Projet</th><th>Statut</th><th>Échéance</th><th>Progression</th></tr></thead><tbody>
-        {visibleProjects.slice(0, 6).map(project => <tr key={project.id}>
-          <td><strong>{project.nom}</strong><small>{project.description}</small></td>
-          <td><span className={`badge ${project.statut.toLowerCase()}`}>{project.statut.replace(/_/g, ' ')}</span></td>
-          <td>{project.dateFin || '—'}</td>
-          <td><div className="progress"><span style={{ width: `${project.progress || 0}%` }} /></div></td>
-        </tr>)}
-      </tbody></table> : <div className="empty">Aucun projet correspondant.</div>}
-    </section>
   </>
 }
 
@@ -487,6 +578,145 @@ function Tasks() {
   </>
 }
 
+function Board() {
+  const [tasks, setTasks] = useState<Task[]>([])
+  const [projects, setProjects] = useState<Project[]>([])
+  const [users, setUsers] = useState<UserOption[]>([])
+  const [projectFilter, setProjectFilter] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [draggedTaskId, setDraggedTaskId] = useState<number | null>(null)
+  const [dragOverStatus, setDragOverStatus] = useState('')
+  const [updatingTaskId, setUpdatingTaskId] = useState<number | null>(null)
+  const { query } = useGlobalSearch()
+  const currentUser = storedUser()
+  const canBrowseUsers = currentUser.role === 'ADMIN' || currentUser.role === 'CHEF_PROJET'
+
+  async function load() {
+    setError('')
+    try {
+      const [taskResponse, projectResponse, userResponse] = await Promise.all([
+        api.get<Task[]>('/api/tasks'),
+        api.get<Project[]>('/api/projects'),
+        api.get<UserOption[]>('/api/users/options'),
+      ])
+      setTasks(taskResponse.data)
+      setProjects(projectResponse.data)
+      setUsers(userResponse.data)
+    } catch (requestError) {
+      setError(apiError(requestError, 'Impossible de charger le Board.'))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => { void load() }, [])
+
+  async function moveTask(taskId: number, status: string) {
+    const task = tasks.find(candidate => candidate.id === taskId)
+    setDraggedTaskId(null)
+    setDragOverStatus('')
+    if (!task || taskStatus(task) === status) return
+
+    setUpdatingTaskId(taskId)
+    setError('')
+    try {
+      const response = await api.patch<Task>(`/api/tasks/${taskId}/status`, { status })
+      setTasks(current => current.map(candidate => candidate.id === taskId
+        ? { ...candidate, ...response.data }
+        : candidate))
+    } catch (requestError) {
+      setError(apiError(requestError, 'Impossible de déplacer cette tâche.'))
+    } finally {
+      setUpdatingTaskId(null)
+    }
+  }
+
+  const visibleTasks = tasks.filter(task =>
+    (!projectFilter || String(task.projectId) === projectFilter)
+    && `${task.titre} ${task.description || ''}`.toLowerCase().includes(query.toLowerCase()))
+
+  return <>
+    <div className="page-heading">
+      <div><h1>Board</h1><p>Visualisez et faites avancer les tâches par statut.</p></div>
+      <Link className="primary" to="/tasks"><ListTodo size={17} />Gérer les tâches</Link>
+    </div>
+    <div className="filter-row board-filters"><label>Projet
+      <select value={projectFilter} onChange={event => setProjectFilter(event.target.value)}>
+        <option value="">Tous les projets</option>
+        {projects.map(project => <option key={project.id} value={project.id}>{project.nom}</option>)}
+      </select>
+    </label></div>
+    {error && <div className="error" role="alert">{error}</div>}
+    {loading ? <div className="loading">Chargement du Board…</div> : <div className="board-grid">
+      {boardColumns.map(([status, label, tone]) => {
+        const columnTasks = visibleTasks.filter(task => taskStatus(task) === status)
+        return <section key={status} className={`board-column ${dragOverStatus === status ? 'drop-target' : ''}`}
+          onDragOver={event => { event.preventDefault(); setDragOverStatus(status) }}
+          onDragLeave={event => {
+            if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+              setDragOverStatus('')
+            }
+          }}
+          onDrop={event => {
+            event.preventDefault()
+            const taskId = Number(event.dataTransfer.getData('text/plain')) || draggedTaskId
+            if (taskId !== null) void moveTask(taskId, status)
+          }}>
+          <div className="board-column-heading">
+            <div className="board-column-label"><span className={`status-dot ${tone}`} /><h2>{label}</h2></div>
+            <span className="board-count">{columnTasks.length}</span>
+          </div>
+          <div className="board-card-list">
+            {columnTasks.map((task, index) => {
+              const project = projects.find(candidate => candidate.id === task.projectId)
+              const assignee = users.find(candidate => candidate.id === task.assignedUserId)
+                || (currentUser.id === task.assignedUserId ? currentUser : null)
+              const canMove = canBrowseUsers || task.assignedUserId === currentUser.id
+              const initials = `${assignee?.prenom?.[0] || ''}${assignee?.nom?.[0] || ''}` || 'M'
+              const dueDate = task.dateEcheance ? new Date(`${task.dateEcheance}T00:00:00`) : null
+              const daysUntilDue = dueDate
+                ? Math.ceil((dueDate.getTime() - new Date().setHours(0, 0, 0, 0)) / 86400000)
+                : null
+              const progress = Math.min(100, Math.max(0, task.pourcentageAvancement || 0))
+              return <article key={task.id} className={`board-task ${draggedTaskId === task.id ? 'dragging' : ''}`}
+                draggable={canMove && updatingTaskId !== task.id}
+                onDragStart={event => {
+                  event.dataTransfer.effectAllowed = 'move'
+                  event.dataTransfer.setData('text/plain', String(task.id))
+                  setDraggedTaskId(task.id)
+                }}
+                onDragEnd={() => { setDraggedTaskId(null); setDragOverStatus('') }}
+                style={{ animationDelay: `${index * 45}ms` }}>
+                <div className="board-task-top">
+                  <span className={`priority-tag ${taskPriority(task).toLowerCase()}`}>{taskPriority(task)}</span>
+                  <span className={`badge ${tone}`}>{project?.nom || 'Projet'}</span>
+                </div>
+                <h3>{task.titre}</h3>
+                {task.description && <p>{task.description}</p>}
+                <div className="board-progress-label"><span>Progression</span><strong>{progress}%</strong></div>
+                <div className={`progress task-progress ${progress === 100 ? 'full' : ''}`}>
+                  <span style={{ width: `${progress}%` }} />
+                </div>
+                <div className="board-task-footer">
+                  <div className={`task-due ${daysUntilDue !== null && daysUntilDue < 0 ? 'overdue' : ''} ${daysUntilDue !== null && daysUntilDue >= 0 && daysUntilDue <= 3 ? 'due-soon' : ''}`}>
+                    <CalendarDays size={14} />
+                    {dueDate ? dueDate.toLocaleDateString('fr-FR') : 'Sans échéance'}
+                  </div>
+                  {assignee ? <div className="avatar-stack" title={`${assignee.prenom || ''} ${assignee.nom || ''}`}>
+                    <span className="avatar small">{initials}</span>
+                  </div> : <span className="unassigned">Non assignée</span>}
+                </div>
+              </article>
+            })}
+            {!columnTasks.length && <div className="board-empty">Déposez une tâche ici</div>}
+          </div>
+        </section>
+      })}
+    </div>}
+  </>
+}
+
 function CalendarPage() {
   const [tasks, setTasks] = useState<Task[]>([])
   const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1))
@@ -534,7 +764,7 @@ function CalendarPage() {
 
 function Team() {
   const [projects, setProjects] = useState<Project[]>([])
-  const [users, setUsers] = useState<User[]>([])
+  const [users, setUsers] = useState<UserOption[]>([])
   const [usersError, setUsersError] = useState('')
   const [members, setMembers] = useState<ProjectMember[]>([])
   const [projectId, setProjectId] = useState('')
@@ -545,17 +775,28 @@ function Team() {
   const [saving, setSaving] = useState(false)
   const { query } = useGlobalSearch()
   const user = storedUser()
+  const canBrowseUsers = user.role === 'ADMIN' || user.role === 'CHEF_PROJET'
+  const selectedProject = projects.find(project => String(project.id) === projectId)
+  const canManageMembers = canBrowseUsers
+    || (user.id !== undefined && selectedProject?.ownerId === user.id)
 
   async function loadProjects() {
     setError('')
     setUsersError('')
     try {
       const [projectResponse, userResponse] = await Promise.all([
-        api.get('/api/projects'),
-        api.get('/api/users').catch(requestError => {
-          setUsersError(apiError(requestError, 'Impossible de charger la liste des utilisateurs.'))
-          return null
-        }),
+        api.get<Project[]>('/api/projects'),
+        canBrowseUsers
+          ? api.get<UserOption[]>('/api/users')
+            .catch(requestError => {
+              setUsersError(apiError(requestError, 'Impossible de charger la liste des utilisateurs.'))
+              return null
+            })
+          : api.get<UserOption[]>('/api/users/options')
+            .catch(requestError => {
+              setUsersError(apiError(requestError, 'Impossible de charger la liste des utilisateurs.'))
+              return null
+            }),
       ])
       setProjects(projectResponse.data)
       setUsers(userResponse?.data || [])
@@ -601,7 +842,9 @@ function Team() {
   }
 
   async function removeMember(member: ProjectMember) {
-    if (!window.confirm(`Retirer l’utilisateur #${member.userId} de ce projet ?`)) return
+    const name = users.find(candidate => candidate.id === member.userId)
+    const label = name ? `${name.prenom} ${name.nom}` : 'ce membre'
+    if (!window.confirm(`Retirer ${label} de ce projet ?`)) return
     try {
       await api.delete(`/api/projects/${member.projectId}/members/${member.userId}`)
       await loadMembers(projectId)
@@ -612,7 +855,7 @@ function Team() {
 
   const visibleMembers = members.filter(member => {
     const profile = users.find(candidate => candidate.id === member.userId)
-    return `${member.userId} ${profile?.prenom || ''} ${profile?.nom || ''} ${profile?.email || ''}`
+    return `${profile?.prenom || ''} ${profile?.nom || ''} ${profile?.email || ''} ${member.roleProjet}`
       .toLowerCase().includes(query.toLowerCase())
   })
 
@@ -620,33 +863,53 @@ function Team() {
     <div className="page-heading"><div><h1>Équipe</h1><p>Gérez les membres associés à chaque projet.</p></div></div>
     {error && <div className="error" role="alert">{error}</div>}
     {loading ? <div className="loading">Chargement de l’équipe…</div> : <>
-      <div className="team-toolbar"><label>Projet<select value={projectId} onChange={event => setProjectId(event.target.value)}>
+      <div className="team-toolbar"><label>Projet<select value={projectId} onChange={event => {
+        setProjectId(event.target.value)
+        setUserId('')
+      }}>
         <option value="">Sélectionner un projet</option>{projects.map(project => <option key={project.id} value={project.id}>{project.nom}</option>)}
       </select></label></div>
-      {projectId && <form className="panel add-member-form" onSubmit={addMember}>
-        <label>Utilisateur{users.length
-          ? <select value={userId} onChange={event => setUserId(event.target.value)} required>
-            <option value="">Sélectionner un utilisateur</option>
-            {users.filter(candidate => candidate.id !== Number(user.id)).map(candidate =>
-              <option key={candidate.id} value={candidate.id}>{candidate.prenom} {candidate.nom} — {candidate.email}</option>)}
-          </select>
-          : <input type="number" min="1" value={userId} onChange={event => setUserId(event.target.value)} placeholder="ID utilisateur existant" required />}
-        </label>
+      {projectId && <div className="stats-grid team-stats">
+        {[
+          { label: 'Total membres', value: members.length, Icon: Users, color: 'violet' },
+          { label: 'Responsables', value: members.filter(member => member.roleProjet === 'RESPONSABLE').length, Icon: CheckCircle2, color: 'cyan' },
+          { label: 'Observateurs', value: members.filter(member => member.roleProjet === 'OBSERVATEUR').length, Icon: Clock3, color: 'orange' },
+        ].map(({ label, value, Icon, color }, index) => <div className="stat-card team-stat" key={label} style={{ animationDelay: `${index * 45}ms` }}>
+          <div className={`stat-icon ${color}`}><Icon size={20} /></div><div><span>{label}</span><strong>{value}</strong></div>
+        </div>)}
+      </div>}
+      {projectId && canManageMembers && <form className="panel add-member-form" onSubmit={addMember}>
+        <label>Membre<select value={userId} onChange={event => setUserId(event.target.value)} required disabled={!users.length}>
+          <option value="">{users.length ? 'Choisir un membre' : 'Liste des membres indisponible'}</option>
+          {users.map(candidate => {
+            const alreadyAdded = members.some(member => member.userId === candidate.id)
+            const isCurrentUser = candidate.id === user.id
+            const inactive = candidate.actif === false
+            return <option key={candidate.id} value={candidate.id} disabled={alreadyAdded || isCurrentUser || inactive}>
+              {candidate.prenom} {candidate.nom}{candidate.email ? ` — ${candidate.email}` : ''}
+              {alreadyAdded ? ' (déjà membre)' : isCurrentUser ? ' (vous)' : inactive ? ' (inactif)' : ''}
+            </option>
+          })}
+        </select></label>
         <label>Rôle<select value={role} onChange={event => setRole(event.target.value)}>
           <option value="MEMBRE">Membre</option><option value="RESPONSABLE">Responsable</option><option value="OBSERVATEUR">Observateur</option>
         </select></label>
         <button className="primary" disabled={saving || !userId}><Plus size={16} />{saving ? 'Ajout…' : 'Ajouter'}</button>
-        {!users.length && <small>{usersError || 'Saisissez l’ID d’un utilisateur existant.'}</small>}
+        {usersError && <small className="member-search-error" role="status">{usersError}</small>}
       </form>}
-      <section className="panel"><table><thead><tr><th>Membre</th><th>E-mail</th><th>Rôle du projet</th><th>Ajouté le</th><th>Actions</th></tr></thead><tbody>
-        {visibleMembers.map(member => {
+      {projectId && !canManageMembers && <p className="team-readonly-note">Consultation uniquement : la gestion des membres est réservée au responsable du projet ou aux responsables de projet.</p>}
+      <section className="panel"><table><thead><tr><th>Membre</th><th>E-mail</th><th>Rôle du projet</th><th>Ajouté le</th>{canManageMembers && <th>Actions</th>}</tr></thead><tbody>
+        {visibleMembers.map((member, index) => {
           const profile = users.find(candidate => candidate.id === member.userId)
-          return <tr key={member.id}>
-            <td><div className="member"><span className="avatar small">{profile?.prenom?.[0] || '#'}{profile?.nom?.[0] || member.userId}</span>
-              <strong>{profile ? `${profile.prenom} ${profile.nom}` : `Utilisateur #${member.userId}`}</strong></div></td>
-            <td>{profile?.email || '—'}</td><td><span className="badge">{member.roleProjet}</span></td>
+          return <tr key={member.id} style={{ animationDelay: `${index * 45}ms` }}>
+            <td><div className="member">
+              <span className="avatar small">{profile ? `${profile.prenom[0]}${profile.nom[0]}` : 'M'}
+                <i className={`member-status ${profile?.actif ? 'online' : ''}`} /></span>
+              <strong>{profile ? `${profile.prenom} ${profile.nom}` : 'Membre du projet'}</strong></div></td>
+            <td>{profile?.email || '—'}</td><td><span className={`badge role-badge ${member.roleProjet.toLowerCase()}`}>{member.roleProjet}</span></td>
             <td>{new Date(member.dateAjout).toLocaleDateString('fr-FR')}</td>
-            <td><button className="icon-button" aria-label={`Retirer utilisateur ${member.userId}`} onClick={() => void removeMember(member)}><Trash2 size={16} /></button></td>
+            {canManageMembers && <td><button className="icon-button remove-member" aria-label="Retirer ce membre"
+              onClick={() => void removeMember(member)} style={{ animationDelay: `${index * 45}ms` }}><Trash2 size={16} /></button></td>}
           </tr>
         })}
       </tbody></table>
@@ -669,7 +932,7 @@ function Reports() {
     <div className="page-heading"><div><h1>Rapports</h1><p>Analyse de la performance des projets.</p></div></div>
     {error && <div className="error" role="alert">{error}</div>}
     <section className="panel"><div className="panel-title"><h2>Complétion des projets</h2></div>
-      <div className="chart"><ResponsiveContainer><BarChart data={visibleProjects}><XAxis dataKey="nom" /><YAxis /><Tooltip /><Bar dataKey="progress" fill="#2563eb" /></BarChart></ResponsiveContainer></div>
+      <div className="chart"><ResponsiveContainer><BarChart data={visibleProjects}><XAxis dataKey="nom" /><YAxis /><Tooltip /><Bar dataKey="progress" fill="#329EF4" /></BarChart></ResponsiveContainer></div>
     </section>
   </>
 }
@@ -730,6 +993,7 @@ export default function App() {
     <Route path="/" element={<Protected><Dashboard /></Protected>} />
     <Route path="/projects" element={<Protected><Projects /></Protected>} />
     <Route path="/tasks" element={<Protected><Tasks /></Protected>} />
+    <Route path="/board" element={<Protected><Board /></Protected>} />
     <Route path="/calendar" element={<Protected><CalendarPage /></Protected>} />
     <Route path="/team" element={<Protected><Team /></Protected>} />
     <Route path="/reports" element={<Protected><Reports /></Protected>} />

@@ -7,5 +7,8 @@ public class Dtos {
   public record UserResponse(Long id,String nom,String prenom,String email,String telephone,String role,boolean actif) {
     public static UserResponse from(User u){return new UserResponse(u.getId(),u.getNom(),u.getPrenom(),u.getEmail(),u.getTelephone(),u.getRole().name(),u.isActif());}
   }
+  public record UserOption(Long id,String nom,String prenom,boolean actif) {
+    public static UserOption from(User u){return new UserOption(u.getId(),u.getNom(),u.getPrenom(),u.isActif());}
+  }
   public record UpdateUserRequest(@NotBlank String nom,@NotBlank String prenom,String telephone,String role) {}
 }
