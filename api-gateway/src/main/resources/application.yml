@@ -36,6 +36,16 @@ spring:
               predicates:
                 - Path=/api/auth/**
 
+            - id: notifications
+              uri: lb://user-service
+              predicates:
+                - Path=/api/notifications/**
+
+            - id: internal-user-operations
+              uri: lb://user-service
+              predicates:
+                - Path=/api/internal/**
+
             - id: users
               uri: lb://user-service
               predicates:
@@ -50,6 +60,11 @@ spring:
               uri: lb://member-service
               predicates:
                 - Path=/api/members/**
+
+            - id: global-search
+              uri: lb://member-service
+              predicates:
+                - Path=/api/search
 
             - id: projects
               uri: lb://project-service

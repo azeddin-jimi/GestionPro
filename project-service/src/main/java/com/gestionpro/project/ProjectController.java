@@ -3,6 +3,8 @@ package com.gestionpro.project;
 
 import feign.FeignException;
 import jakarta.validation.Valid;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -13,26 +15,31 @@ import org.springframework.web.server.ResponseStatusException;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.HashSet;
 import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/projects")
 public class ProjectController {
+  private static final Logger logger = LoggerFactory.getLogger(ProjectController.class);
 
   private final ProjectRepository repo;
   private final TaskClient tasks;
   private final UserClient users;
   private final MemberClient members;
+  private final NotificationPublisher notificationPublisher;
 
   public ProjectController(
       ProjectRepository repo,
       TaskClient tasks,
       UserClient users,
-      MemberClient members) {
+      MemberClient members,
+      NotificationPublisher notificationPublisher) {
     this.repo = repo;
     this.tasks = tasks;
     this.users = users;
     this.members = members;
+    this.notificationPublisher = notificationPublisher;
   }
 
   private ProjectDtos.Response response(Project project, double progress) {
@@ -44,7 +51,8 @@ public class ProjectController {
         project.getDateFin(),
         project.getStatut().name(),
         project.getOwnerId(),
-        progress);
+        progress,
+        project.getDateCreation());
   }
 
   @PostMapping
@@ -54,10 +62,10 @@ public class ProjectController {
 
     validateDates(request);
 
-    if (!isProjectManager(jwt) && !request.ownerId().equals(userId(jwt))) {
+    if (!isAdmin(jwt) && (!isProjectLead(jwt) || !request.ownerId().equals(userId(jwt)))) {
       throw new ResponseStatusException(
           HttpStatus.FORBIDDEN,
-          "Vous ne pouvez créer un projet que pour vous-même.");
+          "Seul un administrateur ou un chef de projet peut créer un projet pour lui-même.");
     }
 
     validateOwner(request.ownerId());
@@ -65,6 +73,9 @@ public class ProjectController {
     Project project = new Project();
     apply(project, request);
     project = repo.save(project);
+    notificationPublisher.publish(project.getOwnerId(), "PROJECT_ASSIGNED",
+      "Nouveau projet", "Le projet « " + project.getNom() + " » vous a été attribué.",
+      project.getId(), "project-created-" + project.getId() + "-" + project.getOwnerId());
 
     return ResponseEntity.status(HttpStatus.CREATED)
         .body(response(project, 0));
@@ -77,12 +88,12 @@ public class ProjectController {
 
     Long currentUserId = userId(jwt);
 
-    Set<Long> memberProjectIds = isProjectManager(jwt)
+    Set<Long> memberProjectIds = isAdmin(jwt)
         ? Set.of()
         : memberProjectIds(currentUserId);
 
     return repo.findAll().stream()
-        .filter(project -> isProjectManager(jwt)
+        .filter(project -> isAdmin(jwt)
             || currentUserId.equals(project.getOwnerId())
             || memberProjectIds.contains(project.getId()))
         .filter(project -> statut == null
@@ -129,8 +140,9 @@ public class ProjectController {
 
     Project project = findProject(id);
     requireProjectManagement(project, jwt);
+    Long previousOwnerId = project.getOwnerId();
 
-    if (!isProjectManager(jwt) && !request.ownerId().equals(project.getOwnerId())) {
+    if (!isAdmin(jwt) && !request.ownerId().equals(project.getOwnerId())) {
       throw new ResponseStatusException(
           HttpStatus.FORBIDDEN,
           "Seul un administrateur peut transférer le projet.");
@@ -142,7 +154,9 @@ public class ProjectController {
 
     apply(project, request);
 
-    return response(repo.save(project), currentProgress);
+    Project updated = repo.save(project);
+    notifyProjectUpdate(updated, previousOwnerId, userId(jwt));
+    return response(updated, currentProgress);
   }
 
   @DeleteMapping("/{id}")
@@ -153,7 +167,8 @@ public class ProjectController {
     Project project = findProject(id);
     requireProjectManagement(project, jwt);
 
-    repo.delete(project);
+    project.setStatut(Project.Status.ANNULE);
+    repo.save(project);
 
     return ResponseEntity.noContent().build();
   }
@@ -213,6 +228,33 @@ public class ProjectController {
     }
   }
 
+  private void notifyProjectUpdate(Project project, Long previousOwnerId, Long actorId) {
+      Set<Long> recipients = new HashSet<>();
+      if (project.getOwnerId() != null) recipients.add(project.getOwnerId());
+      try {
+        for (Map<String, Object> member : members.members(project.getId())) {
+          Object userId = member.get("userId");
+          if (userId instanceof Number number) recipients.add(number.longValue());
+        }
+      } catch (FeignException exception) {
+        logger.warn("Could not load project members for update notifications (project {}, status {}).",
+          project.getId(), exception.status());
+      }
+
+      if (!java.util.Objects.equals(previousOwnerId, project.getOwnerId())) {
+        notificationPublisher.publish(project.getOwnerId(), "PROJECT_ASSIGNED",
+          "Nouveau projet", "Le projet « " + project.getNom() + " » vous a été attribué.",
+          project.getId(), null);
+      }
+      for (Long recipientId : recipients) {
+        if (!recipientId.equals(actorId)) {
+          notificationPublisher.publish(recipientId, "PROJECT_UPDATED",
+            "Projet mis à jour", "Les informations du projet « " + project.getNom() + " » ont changé.",
+            project.getId(), null);
+        }
+      }
+    }
+
   private void validateOwner(Long ownerId) {
     try {
       users.get(ownerId);
@@ -262,7 +304,7 @@ public class ProjectController {
 
   private void requireProjectAccess(Project project, Jwt jwt) {
 
-    if (isProjectManager(jwt)
+    if (isAdmin(jwt)
         || userId(jwt).equals(project.getOwnerId())) {
       return;
     }
@@ -276,8 +318,9 @@ public class ProjectController {
 
   private void requireProjectManagement(Project project, Jwt jwt) {
 
-    if (!isProjectManager(jwt)
-        && !userId(jwt).equals(project.getOwnerId())) {
+    if (!isAdmin(jwt)
+        && !userId(jwt).equals(project.getOwnerId())
+        && !isResponsibleMember(project.getId(), userId(jwt))) {
       throw new ResponseStatusException(
           HttpStatus.FORBIDDEN,
           "Seul le responsable du projet peut le modifier.");
@@ -330,10 +373,24 @@ public class ProjectController {
         "Identifiant utilisateur absent du jeton.");
   }
 
-  private boolean isProjectManager(Jwt jwt) {
+  private boolean isAdmin(Jwt jwt) {
+    return "ADMIN".equals(jwt.getClaimAsString("role"));
+  }
 
+  private boolean isProjectLead(Jwt jwt) {
     String role = jwt.getClaimAsString("role");
-
     return "ADMIN".equals(role) || "CHEF_PROJET".equals(role);
+  }
+
+  private boolean isResponsibleMember(Long projectId, Long memberUserId) {
+    try {
+      return members.projects(memberUserId).stream()
+          .filter(membership -> membership != null
+              && membership.get("projectId") instanceof Number number
+              && number.longValue() == projectId)
+          .anyMatch(membership -> "RESPONSABLE".equals(membership.get("roleProjet")));
+    } catch (FeignException exception) {
+      throw downstreamFailure(exception, "Le service des membres n'a pas pu vérifier le rôle du projet.");
+    }
   }
 }

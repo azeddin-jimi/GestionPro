@@ -13,6 +13,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -23,19 +24,23 @@ public class TaskController {
   private final ProjectClient projects;
   private final ProjectMemberClient members;
   private final UserClient users;
+  private final NotificationPublisher notificationPublisher;
 
-  public TaskController(TaskRepository repo, ProjectClient projects, ProjectMemberClient members, UserClient users) {
+  public TaskController(TaskRepository repo, ProjectClient projects, ProjectMemberClient members,
+                        UserClient users, NotificationPublisher notificationPublisher) {
     this.repo = repo;
     this.projects = projects;
     this.members = members;
     this.users = users;
+    this.notificationPublisher = notificationPublisher;
   }
 
   private TaskDtos.Response response(Task task) {
     return new TaskDtos.Response(task.getId(), task.getTitre(), task.getDescription(),
       task.getPriorite().name(), task.getStatut().name(), task.getDateDebut(), task.getDateEcheance(),
       task.getPourcentageAvancement(), task.getProjectId(), task.getAssignedUserId(),
-      TaskValues.priority(task.getPriorite()), TaskValues.status(task.getStatut()));
+      TaskValues.priority(task.getPriorite()), TaskValues.status(task.getStatut()),
+      task.getCreatedAt(), task.getUpdatedAt());
   }
 
   private Task apply(Task task, TaskDtos.Request request, Jwt jwt) {
@@ -46,7 +51,8 @@ public class TaskController {
     Map<String, Object> project = requireProjectAccess(request.projectId());
     Long assignedUserId = request.assignedUserId() == null && task.getId() == null
       ? userId(jwt) : request.assignedUserId();
-    if (assignedUserId != null && !assignedUserId.equals(userId(jwt)) && !isProjectManager(jwt)) {
+    if (assignedUserId != null && !assignedUserId.equals(userId(jwt))
+      && !canManageProject(request.projectId(), project, jwt)) {
       throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Vous ne pouvez assigner une tâche qu'à vous-même.");
     }
     if (assignedUserId != null) {
@@ -65,7 +71,7 @@ public class TaskController {
     task.setAssignedUserId(assignedUserId);
     task.setDateDebut(request.dateDebut());
     task.setDateEcheance(request.dateEcheance());
-    task.setPourcentageAvancement(request.pourcentageAvancement() == null ? 0 : request.pourcentageAvancement());
+    TaskValues.normalizeProgress(task, request.pourcentageAvancement());
     task.setUpdatedAt(LocalDateTime.now());
     return task;
   }
@@ -73,7 +79,10 @@ public class TaskController {
   @PostMapping
   public ResponseEntity<TaskDtos.Response> create(@Valid @RequestBody TaskDtos.Request request,
                                                    @AuthenticationPrincipal Jwt jwt) {
+    Map<String, Object> project = requireProjectAccess(request.projectId());
+    requireProjectManagement(project, request.projectId(), jwt);
     Task task = repo.save(apply(new Task(), request, jwt));
+    notifyAssigned(task, userId(jwt));
     return ResponseEntity.status(HttpStatus.CREATED).body(response(task));
   }
 
@@ -108,9 +117,29 @@ public class TaskController {
   public TaskDtos.Response update(@PathVariable("id") Long id, @Valid @RequestBody TaskDtos.Request request,
                                   @AuthenticationPrincipal Jwt jwt) {
     Task task = findTask(id);
-    requireProjectAccess(task.getProjectId());
-    requireTaskManagement(task, jwt);
-    return response(repo.save(apply(task, request, jwt)));
+    requireProjectManagement(
+      requireProjectAccess(task.getProjectId()), task.getProjectId(), jwt);
+    Map<String, Object> targetProject = requireProjectAccess(request.projectId());
+    requireProjectManagement(targetProject, request.projectId(), jwt);
+    Task previous = new Task();
+    previous.setAssignedUserId(task.getAssignedUserId());
+    previous.setProjectId(task.getProjectId());
+    previous.setTitre(task.getTitre());
+    previous.setStatut(task.getStatut());
+    previous.setDateEcheance(task.getDateEcheance());
+    Task updated = repo.save(apply(task, request, jwt));
+    if (!Objects.equals(previous.getAssignedUserId(), updated.getAssignedUserId())) {
+      notifyAssigned(updated, userId(jwt));
+    } else if (previous.getAssignedUserId() != null
+        && !Objects.equals(previous.getAssignedUserId(), userId(jwt))
+        && (!Objects.equals(previous.getTitre(), updated.getTitre())
+          || previous.getStatut() != updated.getStatut()
+          || !Objects.equals(previous.getDateEcheance(), updated.getDateEcheance()))) {
+      notificationPublisher.publish(previous.getAssignedUserId(), "TASK_UPDATED", "Tâche modifiée",
+        "La tâche « " + updated.getTitre() + " » a été modifiée.",
+        updated.getProjectId(), updated.getId(), null);
+    }
+    return response(updated);
   }
 
   @DeleteMapping("/{id}")
@@ -130,17 +159,20 @@ public class TaskController {
     }
     Task task = findTask(id);
     requireProjectAccess(task.getProjectId());
-    requireTaskManagement(task, jwt);
+    requireAssignedTaskUpdate(task, jwt);
     String value = body.getOrDefault("status", body.get("statut"));
     if (value == null) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Le statut est obligatoire.");
     }
+    Task.Statut oldStatus = task.getStatut();
     task.setStatut(parseStatus(value));
     if (task.getStatut() == Task.Statut.TERMINEE) {
       task.setPourcentageAvancement(100);
     }
     task.setUpdatedAt(LocalDateTime.now());
-    return response(repo.save(task));
+    Task updated = repo.save(task);
+    if (oldStatus != updated.getStatut()) notifyProjectOwner(updated, userId(jwt), "Le statut a changé.");
+    return response(updated);
   }
 
   @PatchMapping("/{id}/progress")
@@ -151,17 +183,20 @@ public class TaskController {
     }
     Task task = findTask(id);
     requireProjectAccess(task.getProjectId());
-    requireTaskManagement(task, jwt);
+    requireAssignedTaskUpdate(task, jwt);
     Integer value = body.getOrDefault("progress", body.get("pourcentageAvancement"));
     if (value == null || value < 0 || value > 100) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Progression invalide.");
     }
+    Integer previousProgress = task.getPourcentageAvancement();
     task.setPourcentageAvancement(value);
     if (value == 100) {
       task.setStatut(Task.Statut.TERMINEE);
     }
     task.setUpdatedAt(LocalDateTime.now());
-    return response(repo.save(task));
+    Task updated = repo.save(task);
+    if (!Objects.equals(previousProgress, value)) notifyProjectOwner(updated, userId(jwt), "La progression a changé.");
+    return response(updated);
   }
 
   @GetMapping("/project/{projectId}")
@@ -172,8 +207,15 @@ public class TaskController {
 
   @GetMapping("/assigned/{userId}")
   public List<TaskDtos.Response> assigned(@PathVariable("userId") Long userId, @AuthenticationPrincipal Jwt jwt) {
-    if (!userId.equals(userId(jwt)) && !isProjectManager(jwt)) {
-      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Vous ne pouvez consulter que vos tâches assignées.");
+    boolean ownTasks = userId.equals(userId(jwt));
+    if (!ownTasks && !isAdmin(jwt)) {
+      Set<Long> managedProjects = accessibleProjectIds().stream()
+        .filter(projectId -> canManageProject(projectId, requireProjectAccess(projectId), jwt))
+        .collect(Collectors.toSet());
+      return repo.findByAssignedUserId(userId).stream()
+        .filter(task -> managedProjects.contains(task.getProjectId()))
+        .map(this::response)
+        .toList();
     }
     Set<Long> accessibleProjects = accessibleProjectIds();
     return repo.findByAssignedUserId(userId).stream()
@@ -206,6 +248,24 @@ public class TaskController {
   private Task findTask(Long id) {
     return repo.findById(id)
       .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Tâche introuvable."));
+  }
+
+  private void notifyAssigned(Task task, Long actorId) {
+    if (task.getAssignedUserId() != null && !task.getAssignedUserId().equals(actorId)) {
+      notificationPublisher.publish(task.getAssignedUserId(), "TASK_ASSIGNED", "Nouvelle tâche assignée",
+        "La tâche « " + task.getTitre() + " » vous a été attribuée.",
+        task.getProjectId(), task.getId(), "task-assigned-" + task.getId() + "-" + task.getAssignedUserId());
+    }
+  }
+
+  private void notifyProjectOwner(Task task, Long actorId, String update) {
+    Map<String, Object> project = requireProjectAccess(task.getProjectId());
+    Object ownerId = project.get("ownerId");
+    if (ownerId instanceof Number owner && owner.longValue() != actorId) {
+      notificationPublisher.publish(owner.longValue(), "TASK_UPDATED", "Tâche mise à jour",
+        "La tâche « " + task.getTitre() + " » a changé. " + update,
+        task.getProjectId(), task.getId(), null);
+    }
   }
 
   private Set<Long> accessibleProjectIds() {
@@ -266,9 +326,47 @@ public class TaskController {
   }
 
   private void requireTaskManagement(Task task, Jwt jwt) {
-    if (!isProjectManager(jwt) && (task.getAssignedUserId() == null
-      || !task.getAssignedUserId().equals(userId(jwt)))) {
-      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Seul le responsable ou l'utilisateur assigné peut modifier la tâche.");
+    Map<String, Object> project = requireProjectAccess(task.getProjectId());
+    if (!canManageProject(task.getProjectId(), project, jwt)) {
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Seul l'administrateur ou le responsable du projet peut modifier ou supprimer cette tâche.");
+    }
+  }
+
+  private void requireAssignedTaskUpdate(Task task, Jwt jwt) {
+    Map<String, Object> project = requireProjectAccess(task.getProjectId());
+    if (!canManageProject(task.getProjectId(), project, jwt)
+      && (task.getAssignedUserId() == null || !task.getAssignedUserId().equals(userId(jwt)))) {
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Vous ne pouvez modifier que vos tâches assignées.");
+    }
+  }
+
+  private void requireProjectManagement(Map<String, Object> project, Long projectId, Jwt jwt) {
+    if (!canManageProject(projectId, project, jwt)) {
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Seul l'administrateur ou le responsable du projet peut gérer ses tâches.");
+    }
+  }
+
+  private boolean canManageProject(Long projectId, Map<String, Object> project, Jwt jwt) {
+    if (isAdmin(jwt)) {
+      return true;
+    }
+    Object ownerId = project.get("ownerId");
+    if (ownerId instanceof Number owner && owner.longValue() == userId(jwt)) {
+      return true;
+    }
+    try {
+      for (Map<String, Object> member : members.members(projectId)) {
+        if (member == null || !(member.get("userId") instanceof Number memberUserId)) {
+          throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Réponse du service des membres invalide.");
+        }
+        if (memberUserId.longValue() == userId(jwt)
+          && "RESPONSABLE".equals(member.get("roleProjet"))) {
+          return true;
+        }
+      }
+      return false;
+    } catch (FeignException exception) {
+      throw downstreamFailure(exception);
     }
   }
 
@@ -297,9 +395,8 @@ public class TaskController {
     throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Identifiant utilisateur absent du jeton.");
   }
 
-  private boolean isProjectManager(Jwt jwt) {
-    String role = jwt.getClaimAsString("role");
-    return "ADMIN".equals(role) || "CHEF_PROJET".equals(role);
+  private boolean isAdmin(Jwt jwt) {
+    return "ADMIN".equals(jwt.getClaimAsString("role"));
   }
 
   private Task.Statut parseStatus(String value) {

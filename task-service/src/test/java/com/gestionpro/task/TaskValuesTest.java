@@ -31,4 +31,17 @@ class TaskValuesTest {
     assertThrows(IllegalArgumentException.class, () -> TaskValues.priority("CRITICAL"));
     assertThrows(IllegalArgumentException.class, () -> TaskValues.status("CANCELLED"));
   }
+
+  @Test
+  void keepsCompletedStatusAndProgressConsistent() {
+    Task completed = new Task();
+    completed.setStatut(Task.Statut.TERMINEE);
+    TaskValues.normalizeProgress(completed, 40);
+    assertEquals(100, completed.getPourcentageAvancement());
+
+    Task fullyProgressed = new Task();
+    TaskValues.normalizeProgress(fullyProgressed, 100);
+    assertEquals(Task.Statut.TERMINEE, fullyProgressed.getStatut());
+    assertEquals(100, fullyProgressed.getPourcentageAvancement());
+  }
 }

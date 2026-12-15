@@ -17,3 +17,10 @@ eureka:
       defaultZone: ${EUREKA_URL:http://localhost:8761/eureka/}
 jwt:
   secret: ${JWT_SECRET}
+gestionpro:
+  internal-service-token: ${GESTIONPRO_INTERNAL_SERVICE_TOKEN:}
+  initial-admin:
+    email: ${GESTIONPRO_INITIAL_ADMIN_EMAIL:}
+    password: ${GESTIONPRO_INITIAL_ADMIN_PASSWORD:}
+    first-name: ${GESTIONPRO_INITIAL_ADMIN_FIRST_NAME:GestionPro}
+    last-name: ${GESTIONPRO_INITIAL_ADMIN_LAST_NAME:Administrator}

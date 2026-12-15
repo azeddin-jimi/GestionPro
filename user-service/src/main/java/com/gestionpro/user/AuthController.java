@@ -5,7 +5,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
-import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -17,11 +17,15 @@ import java.util.Locale;
 public class AuthController {
   private final UserRepository repo;
   private final JwtService jwt;
-  private final BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
+  private final PasswordEncoder encoder;
+  private final NotificationService notifications;
 
-  public AuthController(UserRepository repo, JwtService jwt) {
+  public AuthController(UserRepository repo, JwtService jwt, PasswordEncoder encoder,
+                        NotificationService notifications) {
     this.repo = repo;
     this.jwt = jwt;
+    this.encoder = encoder;
+    this.notifications = notifications;
   }
 
   @PostMapping("/auth/register")
@@ -38,6 +42,9 @@ public class AuthController {
     user.setTelephone(request.telephone());
     user.setPassword(encoder.encode(request.password()));
     user = repo.save(user);
+    notifications.create(new NotificationDtos.CreateRequest(user.getId(), Notification.Type.USER_ADDED,
+      "Bienvenue sur GestionPro", "Votre compte GestionPro est prêt à être utilisé.",
+      null, null, "/settings", null));
     return ResponseEntity.status(HttpStatus.CREATED)
       .body(new Dtos.AuthResponse(jwt.generate(user), Dtos.UserResponse.from(user)));
   }
@@ -54,8 +61,33 @@ public class AuthController {
 
   @GetMapping("/users")
   public List<Dtos.UserResponse> all(Authentication authentication) {
-    requireProjectManager(authentication);
+    requireAdmin(authentication);
     return repo.findAll().stream().map(Dtos.UserResponse::from).toList();
+  }
+
+  @PostMapping("/users")
+  public ResponseEntity<Dtos.UserResponse> create(@Valid @RequestBody Dtos.CreateUserRequest request,
+                                                   Authentication authentication) {
+    requireAdmin(authentication);
+    String email = normalizeEmail(request.email());
+    if (repo.existsByEmail(email)) {
+      throw new ResponseStatusException(HttpStatus.CONFLICT, "Cette adresse e-mail est déjà utilisée.");
+    }
+
+    User user = new User();
+    user.setNom(request.nom().trim());
+    user.setPrenom(request.prenom().trim());
+    user.setEmail(email);
+    user.setTelephone(request.telephone());
+    user.setPassword(encoder.encode(request.password()));
+    if (request.role() != null) {
+      user.setRole(User.Role.valueOf(request.role()));
+    }
+    User saved = repo.save(user);
+    notifications.create(new NotificationDtos.CreateRequest(saved.getId(), Notification.Type.USER_ADDED,
+      "Compte créé", "Votre compte GestionPro a été créé par un administrateur.",
+      null, null, "/settings", null));
+    return ResponseEntity.status(HttpStatus.CREATED).body(Dtos.UserResponse.from(saved));
   }
 
   @GetMapping("/users/options")
@@ -66,8 +98,7 @@ public class AuthController {
   @GetMapping("/users/{id}")
   public Dtos.UserResponse get(@PathVariable("id") Long id, Authentication authentication) {
     User requester = currentUser(authentication);
-    if (!requester.getId().equals(id) && !hasRole(authentication, User.Role.ADMIN)
-      && !hasRole(authentication, User.Role.CHEF_PROJET)) {
+    if (!requester.getId().equals(id) && !hasRole(authentication, User.Role.ADMIN)) {
       throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Vous ne pouvez pas consulter ce profil.");
     }
     return Dtos.UserResponse.from(findUser(id));
@@ -89,11 +120,21 @@ public class AuthController {
     if (!requester.getId().equals(id) && !administrator) {
       throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Vous ne pouvez modifier que votre profil.");
     }
-    if (request.role() != null && !administrator) {
-      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Seul un administrateur peut modifier un rôle.");
+    if ((request.role() != null || request.actif() != null || request.password() != null) && !administrator) {
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Seul un administrateur peut modifier un rôle, l'état ou le mot de passe d'un compte.");
     }
 
     User user = findUser(id);
+    User.Role previousRole = user.getRole();
+    boolean previousActive = user.isActif();
+    boolean demotingLastAdministrator = user.getRole() == User.Role.ADMIN
+      && user.isActif()
+      && ((request.role() != null && !User.Role.ADMIN.name().equals(request.role()))
+        || Boolean.FALSE.equals(request.actif()));
+    if (demotingLastAdministrator && repo.countByRoleAndActifTrue(User.Role.ADMIN) <= 1) {
+      throw new ResponseStatusException(HttpStatus.CONFLICT, "Le dernier administrateur actif ne peut pas être désactivé ou rétrogradé.");
+    }
+
     user.setNom(request.nom().trim());
     user.setPrenom(request.prenom().trim());
     user.setTelephone(request.telephone());
@@ -104,15 +145,40 @@ public class AuthController {
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Rôle invalide.");
       }
     }
-    return Dtos.UserResponse.from(repo.save(user));
+    if (request.actif() != null) {
+      user.setActif(request.actif());
+    }
+    if (request.password() != null) {
+      user.setPassword(encoder.encode(request.password()));
+    }
+    User saved = repo.save(user);
+    if (previousRole != saved.getRole()) {
+      notifications.create(new NotificationDtos.CreateRequest(saved.getId(), Notification.Type.ACCOUNT_ROLE_UPDATED,
+        "Rôle mis à jour", "Votre rôle a été modifié : " + saved.getRole().name() + ".",
+        null, null, "/settings", null));
+    }
+    if (previousActive != saved.isActif()) {
+      notifications.create(new NotificationDtos.CreateRequest(saved.getId(), Notification.Type.ACCOUNT_STATUS_UPDATED,
+        saved.isActif() ? "Compte réactivé" : "Compte désactivé",
+        saved.isActif() ? "Votre compte a été réactivé." : "Votre compte a été désactivé.",
+        null, null, "/settings", null));
+    }
+    return Dtos.UserResponse.from(saved);
   }
 
   @DeleteMapping("/users/{id}")
-  public ResponseEntity<Void> delete(@PathVariable("id") Long id) {
+  public ResponseEntity<Void> delete(@PathVariable("id") Long id, Authentication authentication) {
+    requireAdmin(authentication);
     if (!repo.existsById(id)) {
       throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Utilisateur introuvable.");
     }
-    repo.deleteById(id);
+    User user = findUser(id);
+    if (user.getRole() == User.Role.ADMIN && user.isActif()
+      && repo.countByRoleAndActifTrue(User.Role.ADMIN) <= 1) {
+      throw new ResponseStatusException(HttpStatus.CONFLICT, "Le dernier administrateur actif ne peut pas être désactivé.");
+    }
+    user.setActif(false);
+    repo.save(user);
     return ResponseEntity.noContent().build();
   }
 
@@ -131,9 +197,9 @@ public class AuthController {
       .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Utilisateur authentifié introuvable."));
   }
 
-  private void requireProjectManager(Authentication authentication) {
-    if (!hasRole(authentication, User.Role.ADMIN) && !hasRole(authentication, User.Role.CHEF_PROJET)) {
-      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Accès réservé aux responsables de projet.");
+  private void requireAdmin(Authentication authentication) {
+    if (!hasRole(authentication, User.Role.ADMIN)) {
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Accès réservé aux administrateurs.");
     }
   }
 

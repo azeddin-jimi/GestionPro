@@ -35,6 +35,16 @@ notepad .env
 
 La dernière commande génère une valeur à copier dans `JWT_SECRET`. Le script `scripts/load-local-env.ps1` charge `.env` dans le processus PowerShell courant sans afficher les secrets.
 
+Pour initialiser un administrateur, renseigner également dans `.env` `GESTIONPRO_INITIAL_ADMIN_EMAIL` et `GESTIONPRO_INITIAL_ADMIN_PASSWORD` (au moins 12 caractères). Au démarrage, le User Service crée ce compte s’il n’existe pas, ou le promeut si nécessaire sans remplacer le mot de passe d’un compte déjà ADMIN; une inscription publique reste toujours `MEMBRE`. Garder ces identifiants hors du dépôt.
+
+Un administrateur peut réinitialiser le mot de passe d’un compte via `PUT /api/users/{id}` en ajoutant `password` au profil; le mot de passe est encodé côté serveur et cette opération est refusée aux autres rôles. Réserver les mots de passe communs aux comptes locaux de démonstration.
+
+Le `GESTIONPRO_INTERNAL_SERVICE_TOKEN` de `.env` protège les appels de notification et de recherche entre services. Il est généré localement, ignoré par Git et doit être chargé par `scripts/load-local-env.ps1` avant de démarrer ou redémarrer les services.
+
+Les notifications sont stockées dans `gestionpro_users.notifications` et le frontend les actualise périodiquement. Les routes authentifiées sont `GET /api/notifications`, `GET /api/notifications/unread-count`, `PATCH /api/notifications/{id}/read`, `PATCH /api/notifications/read-all` et `DELETE /api/notifications/{id}`. La recherche globale passe par `GET /api/search?q=...`; les résultats sont filtrés par les projets et tâches accessibles au rôle connecté.
+
+Le tableau de bord ADMIN agrège les utilisateurs, projets, tâches et affectations depuis les API. `GET /api/members/statistics` est réservé au rôle ADMIN. La gestion des utilisateurs permet la recherche, les filtres, la pagination, la consultation des projets/tâches associés, la modification des rôles et statuts et la réinitialisation de mot de passe.
+
 Le JDK Java 25 de l’environnement actuel se trouve dans `C:\Program Files\Java\jdk-25`. Dans chaque nouvelle fenêtre PowerShell utilisée pour lancer un service Java, sélectionner ce JDK (adapter le chemin si Java est installé ailleurs) :
 
 ```powershell
@@ -157,6 +167,14 @@ $mysqlService = Get-Service | Where-Object { $_.Name -like 'MySQL*' } | Select-O
 if ($null -ne $mysqlService) { Stop-Service -Name $mysqlService.Name }
 ```
 
-## Compte de démonstration
+## Données de démonstration persistantes
 
-Créer un compte depuis la page d’inscription. Aucun compte n’est préalablement inséré.
+Après le démarrage des six services, configurer `GESTIONPRO_DEMO_PASSWORD` dans `.env`, puis exécuter :
+
+```powershell
+.\scripts\seed-demo-data.ps1
+```
+
+Le seed exige un compte ADMIN configuré et n’accepte qu’une API HTTP sur `localhost` ou `127.0.0.1`. Il ajoute ou synchronise 12 comptes d’équipe, 12 projets, leurs rôles/membres et cinq tâches par projet dans les quatre bases MySQL existantes. Il ne supprime pas de lignes; les tâches terminées déterminent la progression des projets. Les comptes publics créés hors de ce seed reçoivent uniquement le rôle `MEMBRE`.
+
+Le seed est idempotent et conserve les données après redémarrage. Pour tester avec plusieurs comptes, utiliser la même valeur locale de `GESTIONPRO_DEMO_PASSWORD` pour les 12 adresses affichées à la fin du script. Le bouton de cloche affiche les notifications persistantes du compte connecté et interroge le serveur à intervalles réguliers; les rappels d’échéances sont enregistrés côté serveur.

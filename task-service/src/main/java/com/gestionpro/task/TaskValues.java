@@ -44,4 +44,13 @@ final class TaskValues {
       case BLOQUEE -> "BLOCKED";
     };
   }
+
+  static void normalizeProgress(Task task, Integer requestedProgress) {
+    int progress = requestedProgress == null ? 0 : requestedProgress;
+    if (task.getStatut() == Task.Statut.TERMINEE || progress == 100) {
+      task.setStatut(Task.Statut.TERMINEE);
+      progress = 100;
+    }
+    task.setPourcentageAvancement(progress);
+  }
 }

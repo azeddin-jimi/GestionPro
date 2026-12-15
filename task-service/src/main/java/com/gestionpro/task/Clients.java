@@ -5,9 +5,13 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpHeaders;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 import feign.RequestInterceptor;
+import java.util.Map;
 
 @FeignClient(name="project-service")
 interface ProjectClient {
@@ -28,6 +32,13 @@ interface ProjectMemberClient {
 interface UserClient {
   @GetMapping("/api/users/{id}/exists")
   void verifyExists(@PathVariable("id") Long id);
+}
+
+@FeignClient(name="user-service", contextId="notificationClient")
+interface NotificationClient {
+  @PostMapping("/api/internal/notifications")
+  void create(@RequestHeader("X-Internal-Service-Token") String serviceToken,
+              @RequestBody Map<String, Object> request);
 }
 
 @Configuration

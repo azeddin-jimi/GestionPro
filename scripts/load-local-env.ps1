@@ -2,7 +2,12 @@ $ErrorActionPreference = 'Stop'
 
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 $environmentFile = Join-Path $repositoryRoot '.env'
-$allowedVariables = @('DB_USERNAME', 'DB_PASSWORD', 'JWT_SECRET', 'EUREKA_URL', 'VITE_API_URL')
+$allowedVariables = @(
+    'DB_USERNAME', 'DB_PASSWORD', 'JWT_SECRET', 'EUREKA_URL', 'VITE_API_URL',
+    'GESTIONPRO_INITIAL_ADMIN_EMAIL', 'GESTIONPRO_INITIAL_ADMIN_PASSWORD',
+    'GESTIONPRO_INITIAL_ADMIN_FIRST_NAME', 'GESTIONPRO_INITIAL_ADMIN_LAST_NAME',
+    'GESTIONPRO_DEMO_PASSWORD', 'GESTIONPRO_INTERNAL_SERVICE_TOKEN'
+)
 $requiredVariables = @('DB_PASSWORD', 'JWT_SECRET')
 
 if (-not (Test-Path -LiteralPath $environmentFile)) {

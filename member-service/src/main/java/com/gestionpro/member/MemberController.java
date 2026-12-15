@@ -18,12 +18,15 @@ public class MemberController {
   private final UserClient users;
   private final ProjectClient projects;
   private final TaskClient tasks;
+  private final NotificationPublisher notificationPublisher;
 
-  public MemberController(MemberRepository repo, UserClient users, ProjectClient projects, TaskClient tasks) {
+  public MemberController(MemberRepository repo, UserClient users, ProjectClient projects,
+                          TaskClient tasks, NotificationPublisher notificationPublisher) {
     this.repo = repo;
     this.users = users;
     this.projects = projects;
     this.tasks = tasks;
+    this.notificationPublisher = notificationPublisher;
   }
 
   private MemberDtos.Response response(ProjectMember member) {
@@ -50,7 +53,32 @@ public class MemberController {
     } catch (IllegalArgumentException exception) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Rôle de projet invalide.");
     }
-    return ResponseEntity.status(HttpStatus.CREATED).body(response(repo.save(member)));
+    ProjectMember saved = repo.save(member);
+    notificationPublisher.publish(saved.getUserId(), "USER_ADDED", "Ajout à un projet",
+      "Vous avez été ajouté au projet " + projectId + ".",
+      projectId, "member-added-" + projectId + "-" + saved.getUserId() + "-" + saved.getDateAjout());
+    return ResponseEntity.status(HttpStatus.CREATED).body(response(saved));
+  }
+
+  @PutMapping("/api/projects/{projectId}/members/{userId}")
+  public MemberDtos.Response updateRole(@PathVariable("projectId") Long projectId,
+                                       @PathVariable("userId") Long userId,
+                                       @Valid @RequestBody MemberDtos.UpdateRequest request,
+                                       @AuthenticationPrincipal Jwt jwt) {
+    Map<String, Object> project = projectAccess(projectId);
+    requireProjectManager(project, jwt);
+    ProjectMember member = repo.findByProjectIdAndUserId(projectId, userId)
+      .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Membre introuvable."));
+    try {
+      member.setRoleProjet(ProjectMember.RoleProjet.valueOf(request.roleProjet()));
+    } catch (IllegalArgumentException exception) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Rôle de projet invalide.");
+    }
+    ProjectMember updated = repo.save(member);
+    notificationPublisher.publish(updated.getUserId(), "PROJECT_UPDATED", "Rôle de projet modifié",
+      "Votre rôle dans le projet " + projectId + " a été mis à jour.",
+      projectId, null);
+    return response(updated);
   }
 
   @GetMapping("/api/projects/{projectId}/members")
@@ -67,21 +95,40 @@ public class MemberController {
     ProjectMember member = repo.findByProjectIdAndUserId(projectId, userId)
       .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Membre introuvable."));
     repo.delete(member);
+    notificationPublisher.publish(userId, "PROJECT_UPDATED", "Retrait d'un projet",
+      "Votre accès au projet " + projectId + " a été retiré.",
+      projectId, null);
     return ResponseEntity.noContent().build();
   }
 
   @GetMapping("/api/members/{userId}/projects")
   public List<MemberDtos.Response> projects(@PathVariable("userId") Long userId, @AuthenticationPrincipal Jwt jwt) {
-    if (!userId.equals(userId(jwt)) && !isProjectManager(jwt)) {
+    List<ProjectMember> memberships = repo.findByUserId(userId);
+    if (userId.equals(userId(jwt)) || isAdmin(jwt)) {
+      return memberships.stream().map(this::response).toList();
+    }
+
+    Map<Long, Boolean> manageableProjects = manageableProjectsFor(memberships, jwt);
+    if (manageableProjects.isEmpty()) {
       throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Vous ne pouvez consulter que vos projets.");
     }
-    return repo.findByUserId(userId).stream().map(this::response).toList();
+    return memberships.stream()
+      .filter(member -> manageableProjects.containsKey(member.getProjectId()))
+      .map(this::response)
+      .toList();
   }
 
   @GetMapping("/api/members/{userId}/workload")
   public MemberDtos.Workload workload(@PathVariable("userId") Long userId, @AuthenticationPrincipal Jwt jwt) {
-    if (!userId.equals(userId(jwt)) && !isProjectManager(jwt)) {
-      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Vous ne pouvez consulter que votre charge de travail.");
+    List<ProjectMember> memberships = repo.findByUserId(userId);
+    if (!userId.equals(userId(jwt)) && !isAdmin(jwt)) {
+      Map<Long, Boolean> manageableProjects = manageableProjectsFor(memberships, jwt);
+      if (manageableProjects.isEmpty()) {
+        throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Vous ne pouvez consulter que la charge de travail des membres de vos projets.");
+      }
+      memberships = memberships.stream()
+        .filter(member -> manageableProjects.containsKey(member.getProjectId()))
+        .toList();
     }
     List<Object> assignedTasks;
     try {
@@ -99,7 +146,53 @@ public class MemberController {
         completedTasks++;
       }
     }
-    return new MemberDtos.Workload(userId, repo.findByUserId(userId).size(), assignedTasks.size(), completedTasks);
+    return new MemberDtos.Workload(userId, memberships.size(), assignedTasks.size(), completedTasks);
+  }
+
+  @GetMapping("/api/members/statistics")
+  public MemberDtos.Statistics statistics(@AuthenticationPrincipal Jwt jwt) {
+    if (!isAdmin(jwt)) {
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+        "Accès réservé aux administrateurs.");
+    }
+    return new MemberDtos.Statistics(repo.count());
+  }
+
+  @GetMapping("/api/members/statistics/user-project-counts")
+  public Map<Long, Long> userProjectCounts(@AuthenticationPrincipal Jwt jwt) {
+    if (!isAdmin(jwt)) {
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+        "Accès réservé aux administrateurs.");
+    }
+    return repo.findAll().stream().collect(java.util.stream.Collectors.groupingBy(
+      ProjectMember::getUserId, java.util.stream.Collectors.counting()));
+  }
+
+  private Map<Long, Boolean> manageableProjectsFor(List<ProjectMember> targetMemberships, Jwt jwt) {
+    Long requesterId = userId(jwt);
+    Map<Long, Boolean> manageable = new java.util.HashMap<>();
+    for (ProjectMember targetMembership : targetMemberships) {
+      ProjectMember requesterMembership = repo.findByProjectIdAndUserId(
+          targetMembership.getProjectId(), requesterId).orElse(null);
+      if (requesterMembership != null
+          && requesterMembership.getRoleProjet() == ProjectMember.RoleProjet.RESPONSABLE) {
+        manageable.put(targetMembership.getProjectId(), true);
+        continue;
+      }
+
+      try {
+        Map<String, Object> project = projects.get(targetMembership.getProjectId());
+        Object ownerId = project.get("ownerId");
+        if (ownerId instanceof Number owner && owner.longValue() == requesterId) {
+          manageable.put(targetMembership.getProjectId(), true);
+        }
+      } catch (FeignException exception) {
+        if (exception.status() != 403 && exception.status() != 404) {
+          throw downstreamFailure(exception, "Le service des projets n'a pas répondu.");
+        }
+      }
+    }
+    return manageable;
   }
 
   private Map<String, Object> projectAccess(Long projectId) {
@@ -121,9 +214,21 @@ public class MemberController {
   private void requireProjectManager(Map<String, Object> project, Jwt jwt) {
     Object ownerId = project.get("ownerId");
     boolean owner = ownerId instanceof Number number && number.longValue() == userId(jwt);
-    if (!owner && !isProjectManager(jwt)) {
+    boolean responsible = repo.findByProjectIdAndUserId(
+        projectId(project), userId(jwt))
+      .map(member -> member.getRoleProjet() == ProjectMember.RoleProjet.RESPONSABLE)
+      .orElse(false);
+    if (!owner && !responsible && !isAdmin(jwt)) {
       throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Seul le responsable du projet peut gérer ses membres.");
     }
+  }
+
+  private Long projectId(Map<String, Object> project) {
+    Object id = project.get("id");
+    if (id instanceof Number number) {
+      return number.longValue();
+    }
+    throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Réponse de projet invalide.");
   }
 
   private Long userId(Jwt jwt) {
@@ -141,9 +246,8 @@ public class MemberController {
     throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Identifiant utilisateur absent du jeton.");
   }
 
-  private boolean isProjectManager(Jwt jwt) {
-    String role = jwt.getClaimAsString("role");
-    return "ADMIN".equals(role) || "CHEF_PROJET".equals(role);
+  private boolean isAdmin(Jwt jwt) {
+    return "ADMIN".equals(jwt.getClaimAsString("role"));
   }
 
   private ResponseStatusException downstreamFailure(FeignException exception, String message) {
